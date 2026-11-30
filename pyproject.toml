@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=61.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nex-avail"
+version = "0.1.0"
+description = "Autonomous Tool Projection & SMT-Armored Bridge Engine for LLMs"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT OR Apache-2.0" }
+authors = [
+    { name = "The Trinity", email = "inquiries@houseoflawpc.com" }
+]
+keywords = ["llm", "tools", "mcp", "openai", "function-calling", "reflection", "sandbox", "self-healing", "agent"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "rich>=13.7.0",
+    "pydantic>=2.7.0",
+    "nex-init>=0.1.0",
+]
+
+[project.optional-dependencies]
+armor = [
+    "nex-heal>=0.1.3",
+    "nex-box>=0.2.2",
+    "nex-trace>=0.1.0",
+]
+mcp = [
+    "fastmcp>=0.1.0",
+]
+all = [
+    "nex-heal>=0.1.3",
+    "nex-box>=0.2.2",
+    "nex-trace>=0.1.0",
+    "fastmcp>=0.1.0",
+]
+
+[project.scripts]
+nex-avail = "nex_avail:main"
+nexavail = "nex_avail:main"
+
+[tool.setuptools]
+py-modules = ["nex_avail"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nex_avail_components", "nex_avail_components.*"]
