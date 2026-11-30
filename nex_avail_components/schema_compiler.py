@@ -2,7 +2,7 @@
 nex_avail_components/schema_compiler.py - Dynamic AST & Reflection Schema Compiler.
 Converts arbitrary callables, classes, and modules into strict DPv2-IS OpenAI tools.
 Includes positional-only C-extension kwarg bridging, variadic *args synthesis,
-module-scoped sympification, and intelligent optional-parameter pruning.
+module-scoped sympification, and targeted esoteric-flag pruning.
 """
 from __future__ import annotations
 
@@ -57,7 +57,6 @@ def _clean_docstring(doc: Optional[str]) -> str:
 
 
 def _sympify_arg_if_needed(val: Any, is_sympy_callable: bool) -> Any:
-    # CRITICAL INVARIANT: Only sympify string expressions if target callable belongs to SymPy
     if not is_sympy_callable:
         return val
     if isinstance(val, str):
@@ -155,14 +154,6 @@ def compile_callable(name: str, fn: Any) -> Optional[ProjectedTool]:
     params: List[ToolParameter] = []
     has_var_pos = False
 
-    # Check if there are mandatory positional parameters without defaults
-    mandatory_params = [
-        p_name for p_name, param in sig.parameters.items()
-        if p_name not in ("self", "cls")
-        and param.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        and param.default == inspect.Parameter.empty
-    ]
-
     for p_name, param in sig.parameters.items():
         if p_name in ("self", "cls"):
             continue
@@ -171,12 +162,8 @@ def compile_callable(name: str, fn: Any) -> Optional[ProjectedTool]:
             continue
         if param.kind == inspect.Parameter.VAR_KEYWORD:
             continue
+        # TARGETED PRUNING: Only prune private (_*) or internal library flags (_ESOTERIC_FLAGS)
         if p_name.startswith("_") or p_name.lower() in _ESOTERIC_FLAGS:
-            continue
-
-        # PRUNING INVARIANT: If the callable already has required positional parameters,
-        # omit optional kwargs with defaults so OpenAI strict mode doesn't force hallucinated values.
-        if mandatory_params and param.default != inspect.Parameter.empty:
             continue
 
         raw_type = type_hints.get(p_name, param.annotation)
