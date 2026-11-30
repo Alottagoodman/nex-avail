@@ -54,4 +54,5 @@ py-modules = ["nex_avail"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["nex_avail_components", "nex_avail_components.*"]
+include = ["nex_avail_components*"]
+exclude = ["tests*", "nex_hop*"]

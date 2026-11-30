@@ -30,10 +30,12 @@ jobs:
       - name: Install dependencies & test harness
         run: |
           python -m pip install --upgrade pip
-          pip install .
+          pip install -e .
           pip install nex-init
 
       - name: Run verification test suite
+        env:
+          PYTHONPATH: .
         run: python -m unittest discover -s tests -t .
 
   build:
@@ -73,16 +75,13 @@ jobs:
       name: pypi
       url: https://pypi.org/p/nex-avail
     permissions:
-      id-token: write # Mandatory for OIDC token exchange
+      id-token: write
     steps:
       - name: Download all built distributions
         uses: actions/download-artifact@v4
         with:
           name: packages-dist
           path: dist/
-
-      - name: Verify distribution inventory before upload
-        run: ls -la dist/
 
       - name: Publish to PyPI with Full Provenance Attestations
         uses: pypa/gh-action-pypi-publish@release/v1
