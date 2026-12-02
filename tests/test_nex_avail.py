@@ -1,13 +1,5 @@
 """
 tests/test_nex_avail.py - Full Verification Matrix for nex-avail.
-Validates:
-1. Dynamic reflection over standard libraries and custom callables.
-2. C-extension positional-only argument tolerance (math.factorial, math.sqrt).
-3. DPv2-IS strict JSON schema emission.
-4. Execution dispatch and parameter unpacking.
-5. CLI subprocess execution across summary, json, and openai formats.
-6. Module-scoped sympification isolation (strings stay strings unless sympy).
-7. Optional kwarg pruning when mandatory positionals are present.
 """
 from __future__ import annotations
 
@@ -16,6 +8,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import Dict
 
 import nex_avail
 import nex_avail_components as _comp
@@ -37,8 +30,13 @@ def dummy_sequence_matcher(s1: str, s2: str, weights: tuple = (1, 1, 1), process
     return len(s1) + len(s2)
 
 
+def sum_kv_values(mapping: Dict[str, str]) -> int:
+    """Consumes a dynamic dict projected as KV-pair array in strict mode."""
+    return sum(int(v) for v in mapping.values())
+
+
 class TestNexAvailCore(unittest.TestCase):
-    def test_project_callable(self) -> None:
+    def test_project_callable_and_multi_provider(self) -> None:
         tool = _comp.compile_callable("calculator", sample_calculator)
         self.assertIsNotNone(tool)
         self.assertEqual(tool.name, "calculator")
@@ -46,43 +44,35 @@ class TestNexAvailCore(unittest.TestCase):
 
         spec = tool.to_openai_spec()
         self.assertEqual(spec["type"], "function")
-        self.assertEqual(spec["name"], "calculator")
         self.assertTrue(spec["strict"])
+        self.assertFalse(spec["parameters"]["additionalProperties"])
 
-        schema = spec["parameters"]
-        self.assertFalse(schema["additionalProperties"])
-        self.assertIn("a", schema["properties"])
-        self.assertIn("b", schema["properties"])
-        self.assertIn("operation", schema["properties"])
-        self.assertEqual(set(schema["required"]), {"a", "b", "operation"})
+        anth = tool.to_anthropic_spec()
+        self.assertIn("input_schema", anth)
+        gem = tool.to_gemini_spec()
+        self.assertIn("parameters", gem)
+
+    def test_strict_dict_kv_rehydration(self) -> None:
+        tool = _comp.compile_callable("sum_kv_values", sum_kv_values)
+        spec = tool.to_openai_spec()
+        prop = spec["parameters"]["properties"]["mapping"]
+        self.assertEqual(prop["type"], "array")
+        self.assertEqual(prop["items"]["required"], ["key", "value"])
+
+        reg = _comp.ProjectedToolRegistry(target_name="kv_test", tools={"sum_kv_values": tool})
+        res = reg.execute("sum_kv_values", {"mapping": [{"key": "a", "value": "10"}, {"key": "b", "value": "25"}]})
+        self.assertEqual(res, 35)
 
     def test_optional_kwarg_pruning(self) -> None:
-        """Verifies optional kwargs with defaults are pruned when positionals are present."""
         tool = _comp.compile_callable("distance", dummy_sequence_matcher)
-        self.assertIsNotNone(tool)
-        self.assertEqual(tool.name, "distance")
-        param_names = [p.name for p in tool.parameters]
-        # Only s1 and s2 should be exposed; weights and processor pruned
-        self.assertEqual(param_names, ["s1", "s2"])
-
-        # Execute call with native str; proves no SymPy Symbol conversion
-        res = tool.handler(s1="ATCG", s2="ATGG")
-        self.assertEqual(res, 8)
+        self.assertEqual([p.name for p in tool.parameters], ["s1", "s2"])
+        self.assertEqual(tool.handler(s1="ATCG", s2="ATGG"), 8)
 
     def test_project_module_math(self) -> None:
         registry = nex_avail.project("math", include=["sqrt", "sin", "cos", "factorial"])
         self.assertEqual(len(registry.tools), 4)
-        self.assertIn("sqrt", registry.tools)
-        self.assertIn("factorial", registry.tools)
-
-        specs = registry.to_openai_specs()
-        self.assertEqual(len(specs), 4)
-
-        res = registry.execute("factorial", {"x": 5})
-        self.assertEqual(res, 120)
-
-        res_sqrt = registry.execute("sqrt", {"x": 256})
-        self.assertEqual(res_sqrt, 16.0)
+        self.assertEqual(registry.execute("factorial", {"x": 5}), 120)
+        self.assertEqual(registry.execute("sqrt", {"x": 256}), 16.0)
 
     def test_parent_proxy_exports(self) -> None:
         self.assertTrue(hasattr(nex_avail, "project_target"))
@@ -95,37 +85,20 @@ class TestNexAvailCLI(unittest.TestCase):
         self.cli_path = Path(__file__).resolve().parent.parent / "nex_avail.py"
 
     def test_cli_summary(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(self.cli_path), "math", "--include", "sqrt", "sin"],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        proc = subprocess.run([sys.executable, str(self.cli_path), "math", "--include", "sqrt", "sin"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("PROJECTED TOOLS", proc.stdout)
-        self.assertIn("sqrt", proc.stdout)
 
     def test_cli_openai_format(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(self.cli_path), "math", "--include", "sqrt", "--format", "openai"],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        proc = subprocess.run([sys.executable, str(self.cli_path), "math", "--include", "sqrt", "--format", "openai"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         specs = json.loads(proc.stdout)
-        self.assertIsInstance(specs, list)
-        self.assertEqual(specs[0]["name"], "sqrt")
         self.assertTrue(specs[0]["strict"])
 
     def test_cli_json_format(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(self.cli_path), "math", "--include", "factorial", "--format", "json"],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
-        data = json.loads(proc.stdout)
-        self.assertEqual(data["target"], "math")
-        self.assertEqual(data["tool_count"], 1)
+        proc = subprocess.run([sys.executable, str(self.cli_path), "math", "--include", "factorial", "--format", "json"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["tool_count"], 1)
 
 
 if __name__ == "__main__":

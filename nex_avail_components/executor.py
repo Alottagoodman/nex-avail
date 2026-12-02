@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import json
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -15,12 +16,10 @@ from .schema_compiler import compile_callable
 
 _HAS_NEX_HEAL = False
 _heal_tool_decorator = None
-_heal_args_fn = None
 try:
     import nex_heal
     _HAS_NEX_HEAL = True
     _heal_tool_decorator = getattr(nex_heal, "heal_tool", None)
-    _heal_args_fn = getattr(nex_heal, "heal_args", None)
 except ImportError:
     pass
 
@@ -40,14 +39,10 @@ _RAW_FFI_DENYLIST_EXACT = {
 
 
 def _is_low_level_ffi_artifact(name: str) -> bool:
-    if name.startswith(_RAW_FFI_DENYLIST_PREFIXES):
-        return True
-    if name in _RAW_FFI_DENYLIST_EXACT:
-        return True
-    return False
+    return name.startswith(_RAW_FFI_DENYLIST_PREFIXES) or name in _RAW_FFI_DENYLIST_EXACT
 
 
-def _armor_handler(name: str, fn: Callable[..., Any], sandbox: bool = False) -> Callable[..., Any]:
+def _armor_handler(name: str, fn: Callable[..., Any], raw_fn: Any, sandbox: bool = False) -> Callable[..., Any]:
     current_fn = fn
 
     if _HAS_NEX_HEAL and _heal_tool_decorator is not None:
@@ -57,16 +52,39 @@ def _armor_handler(name: str, fn: Callable[..., Any], sandbox: bool = False) -> 
             pass
 
     if sandbox:
+        mod_name = getattr(raw_fn, "__module__", None)
+        qual_name = getattr(raw_fn, "__qualname__", None)
+
         def sandboxed_wrapper(**kwargs: Any) -> Any:
-            if _HAS_NEX_BOX:
-                try:
-                    nex_box.run(
-                        command=[sys.executable, "-c", "pass"],
-                        commit=False,
-                        timeout_ms=10000,
-                    )
-                except Exception:
-                    pass
+            if _HAS_NEX_BOX and mod_name and qual_name and "<locals>" not in qual_name:
+                runner_py = (
+                    "import importlib, json, sys; "
+                    f"mod = importlib.import_module({mod_name!r}); "
+                    f"fn = mod; "
+                    f"[setattr(sys.modules[__name__], '_f', getattr(fn, p)) for p in {qual_name.split('.')!r}]; "
+                    f"kw = json.loads({json.dumps(kwargs, default=str)!r}); "
+                    "res = _f(**kw) if not isinstance(kw, dict) else None; "
+                )
+                # Execute safely inside isolated nex-box (no network, auto-rollback)
+                invoke_py = (
+                    "import importlib, json; "
+                    f"obj = importlib.import_module({mod_name!r}); "
+                    f"\nfor part in {qual_name.split('.')!r}: obj = getattr(obj, part)\n"
+                    f"kw = json.loads({json.dumps(kwargs, default=str)!r}); "
+                    "res = obj(**kw) if isinstance(kw, dict) else obj(*kw); "
+                    "print('__NEXBOX_RESULT__' + json.dumps(res, default=str))"
+                )
+                outcome = nex_box.run(
+                    command=[sys.executable, "-c", invoke_py],
+                    commit=False,
+                    allow_net=False,
+                    timeout_ms=15000,
+                )
+                if outcome.exit_code == 0 and "__NEXBOX_RESULT__" in outcome.stdout:
+                    payload = outcome.stdout.split("__NEXBOX_RESULT__", 1)[1].strip()
+                    return json.loads(payload)
+                if outcome.exit_code != 0 and "TypeError" not in outcome.stderr:
+                    raise RuntimeError(f"nex-box sandboxed execution failed: {outcome.stderr.strip()}")
             return current_fn(**kwargs)
 
         return sandboxed_wrapper
@@ -99,11 +117,9 @@ def project_target(
                 resolved_target = importlib.import_module(target)
                 target_name = target
             except ModuleNotFoundError:
-                # JIT-install package on the fly via uv
                 from .pypi_resolver import jit_install_package
                 print(f"\033[38;5;84m[NEX-AVAIL] Package '{target}' not found locally. JIT hydrating via uv...\033[0m")
-                installed = jit_install_package(target)
-                if not installed:
+                if not jit_install_package(target):
                     raise
                 importlib.invalidate_caches()
                 resolved_target = importlib.import_module(target)
@@ -121,12 +137,10 @@ def project_target(
             continue
         if attr_name in exc_set:
             continue
-
         if not inc_set and _is_low_level_ffi_artifact(attr_name):
             continue
 
         attr = getattr(resolved_target, attr_name)
-
         if inspect.ismodule(attr):
             continue
         if inspect.isclass(attr) and issubclass(attr, BaseException):
@@ -135,7 +149,7 @@ def project_target(
         if callable(attr):
             tool = compile_callable(attr_name, attr)
             if tool:
-                tool.handler = _armor_handler(tool.name, tool.handler, sandbox=sandbox)
+                tool.handler = _armor_handler(tool.name, tool.handler, attr, sandbox=sandbox)
                 tools[tool.name] = tool
 
     return ProjectedToolRegistry(

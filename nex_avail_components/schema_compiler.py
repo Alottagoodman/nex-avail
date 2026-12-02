@@ -1,8 +1,6 @@
 """
 nex_avail_components/schema_compiler.py - Dynamic AST & Reflection Schema Compiler.
-Converts arbitrary callables, classes, and modules into strict DPv2-IS OpenAI tools.
-Includes positional-only C-extension kwarg bridging, variadic *args synthesis,
-module-scoped sympification, and targeted esoteric-flag pruning.
+Converts arbitrary callables, classes, and modules into strict DPv2-IS tools.
 """
 from __future__ import annotations
 
@@ -18,35 +16,37 @@ _ESOTERIC_FLAGS = {
 }
 
 
-def _map_python_type_to_json(t: Any, default_val: Any = inspect.Parameter.empty) -> Tuple[str, Optional[str]]:
+def _map_python_type_to_json(t: Any, default_val: Any = inspect.Parameter.empty) -> Tuple[str, Optional[str], bool]:
     if t in (int,):
-        return "integer", None
+        return "integer", None, False
     if t in (float,):
-        return "number", None
+        return "number", None, False
     if t in (bool,):
-        return "boolean", None
+        return "boolean", None, False
     if t in (str,):
-        return "string", None
+        return "string", None, False
     if t in (list, List) or getattr(t, "__origin__", None) in (list, List):
         args = getattr(t, "__args__", ())
         sub_type = _map_python_type_to_json(args[0])[0] if args else "string"
-        return "array", sub_type
+        return "array", sub_type, False
     if t in (dict, Dict) or getattr(t, "__origin__", None) in (dict, Dict):
-        return "object", None
+        return "object", None, True
 
     if default_val != inspect.Parameter.empty and default_val is not None:
         if isinstance(default_val, bool):
-            return "boolean", None
+            return "boolean", None, False
         if isinstance(default_val, int):
-            return "integer", None
+            return "integer", None, False
         if isinstance(default_val, float):
-            return "number", None
+            return "number", None, False
         if isinstance(default_val, str):
-            return "string", None
+            return "string", None, False
         if isinstance(default_val, (list, tuple)):
-            return "array", "string"
+            return "array", "string", False
+        if isinstance(default_val, dict):
+            return "object", None, True
 
-    return "string", None
+    return "string", None, False
 
 
 def _clean_docstring(doc: Optional[str]) -> str:
@@ -62,8 +62,7 @@ def _sympify_arg_if_needed(val: Any, is_sympy_callable: bool) -> Any:
     if isinstance(val, str):
         try:
             import sympy
-            clean_str = val.replace("^", "**")
-            return sympy.sympify(clean_str)
+            return sympy.sympify(val.replace("^", "**"))
         except Exception:
             return val
     return val
@@ -78,9 +77,8 @@ def make_kwarg_tolerant(fn: Callable[..., Any], synthesized_pos_keys: Optional[L
         sig = inspect.signature(fn)
         param_names = list(sig.parameters.keys())
         has_pos_only = any(p.kind == inspect.Parameter.POSITIONAL_ONLY for p in sig.parameters.values())
-        has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
     except (ValueError, TypeError):
-        sig, param_names, has_pos_only, has_var_pos = None, [], True, False
+        sig, param_names, has_pos_only = None, [], True
 
     def wrapper(**kwargs: Any) -> Any:
         cleaned_kwargs: Dict[str, Any] = {}
@@ -99,7 +97,7 @@ def make_kwarg_tolerant(fn: Callable[..., Any], synthesized_pos_keys: Optional[L
                     if k in cleaned_kwargs:
                         pos_args.append(cleaned_kwargs.pop(k))
 
-            if has_pos_only and param_names:
+            if has_pos_only and param_names and sig is not None:
                 for name in param_names:
                     p = sig.parameters[name]
                     if p.kind == inspect.Parameter.POSITIONAL_ONLY:
@@ -162,12 +160,11 @@ def compile_callable(name: str, fn: Any) -> Optional[ProjectedTool]:
             continue
         if param.kind == inspect.Parameter.VAR_KEYWORD:
             continue
-        # TARGETED PRUNING: Only prune private (_*) or internal library flags (_ESOTERIC_FLAGS)
         if p_name.startswith("_") or p_name.lower() in _ESOTERIC_FLAGS:
             continue
 
         raw_type = type_hints.get(p_name, param.annotation)
-        json_type, item_type = _map_python_type_to_json(raw_type, default_val=param.default)
+        json_type, item_type, is_kv_dict = _map_python_type_to_json(raw_type, default_val=param.default)
 
         params.append(
             ToolParameter(
@@ -177,6 +174,7 @@ def compile_callable(name: str, fn: Any) -> Optional[ProjectedTool]:
                 description=f"Parameter {p_name}",
                 required=True,
                 items_type=item_type,
+                is_kv_dict=is_kv_dict,
             )
         )
 
